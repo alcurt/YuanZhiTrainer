@@ -1,4 +1,4 @@
-#include "hooks_window.h"
+﻿#include "hooks_window.h"
 
 #include "hookmgr.h"
 #include "yz_hook_state.h"
@@ -27,7 +27,14 @@ PFN_SetWindowLongA  g_realSetWindowLongA  = nullptr;
 
 CRITICAL_SECTION     g_cs;
 bool                 g_csInit = false;
-std::map<HWND, DWORD> g_tracked;   /* hwnd -> 上次纠正 tick */
+std::map<HWND, DWORD> g_tracked;
+
+/* v0.6.92：用户把广播窗口挪走/缩过之后，记住那个矩形（受 g_cs 保护）。
+   厂商每秒钟二十次地重设全屏，我们以前每次都会把窗口拽回"默认 60% 居中"——
+   于是拖动、缩放、最小化全都被拉回去。现在改成：只要窗口带上标题栏且尺寸小于显示器，
+   就认为"这是用户自己摆的"，把矩形存下来；之后厂商再抢全屏，我们还原成**用户的**矩形，
+   而不是默认值。 */
+std::map<HWND, RECT> g_userRect;   /* hwnd -> 上次纠正 tick */
 bool                 g_topmost = false;
 bool                 g_hooksReady = false;
 DWORD                g_windowizeCount = 0;
@@ -220,11 +227,117 @@ void LogWindowEvent(HWND hwnd, const wchar_t* action, const WindowizeTarget& t)
     s_suppressed = 0;
 }
 
+/* 这个窗口是不是"用户自己摆过的"：带标题栏、不是最小化/最大化、尺寸小于整块显示器。
+   判据故意宽松（比显示器小 8px 以上），因为用户把它拉得接近满屏也该归他。 */
+bool IsUserSized(HWND hwnd)
+{
+    if (hwnd == nullptr || !IsWindow(hwnd))
+        return false;
+    if (IsIconic(hwnd) || IsZoomed(hwnd))
+        return false;
+
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    if ((style & WS_CAPTION) != WS_CAPTION)
+        return false;
+
+    RECT rc;
+    if (!GetWindowRect(hwnd, &rc))
+        return false;
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+        return false;
+    const int monW = mi.rcMonitor.right - mi.rcMonitor.left;
+    const int monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    return (rc.right - rc.left) < monW - 8 || (rc.bottom - rc.top) < monH - 8;
+}
+
+/* 只保证"可拖动/可缩放/可最小化/不置顶"，绝不动几何。 */
+void EnsureWindowStyles(HWND hwnd)
+{
+    const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    const LONG ex    = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    const LONG wantStyle = (style & ~(WS_POPUP | WS_DISABLED | WS_MAXIMIZE)) | WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    LONG wantEx = ex & ~(WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
+    if (g_topmost)
+        wantEx |= WS_EX_TOPMOST;
+    if (wantStyle != style)
+        SetWindowLongW(hwnd, GWL_STYLE, wantStyle);
+    if (wantEx != ex)
+        SetWindowLongW(hwnd, GWL_EXSTYLE, wantEx);
+}
+
 void ApplyWindowize(HWND hwnd, const RECT& mon)
 {
     WindowizeTarget t = {0};
     if (!ComputeWindowizeTarget(hwnd, mon, &t))
         return;
+
+    /* 用户自己摆过：记住矩形、只补样式，**绝不改几何**。
+       最小化时更要直接返回，否则 GetWindowRect 拿到的是 -32000 这种图标坐标。 */
+    if (IsIconic(hwnd))
+        return;
+    if (IsUserSized(hwnd))
+    {
+        RECT rc;
+        if (GetWindowRect(hwnd, &rc))
+        {
+            bool first = false;
+            Lock();
+            const bool existed = g_userRect.find(hwnd) != g_userRect.end();
+            g_userRect[hwnd] = rc;
+            Unlock();
+            first = !existed;
+            if (first)
+            {
+                yzhook::SendLogToHost(YZ_LOG_INFO,
+                    yz::Format(L"广播窗口已被你调整: 0x%p %d,%d %dx%d —— 之后不再强制居中/全屏（拖动、缩放、最小化都归你）",
+                               hwnd, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top).c_str());
+            }
+        }
+        const bool entered2 = yzhook::TryEnterHook();
+        EnsureWindowStyles(hwnd);
+        if (entered2)
+            yzhook::LeaveHook();
+        MarkTracked(hwnd);
+        return;
+    }
+
+    /* 用户摆过、但厂商又把窗口抢成全屏了 ⇒ 还原成**用户那个矩形**，而不是默认 60% 居中。 */
+    {
+        RECT userRc;
+        bool haveUser = false;
+        Lock();
+        std::map<HWND, RECT>::iterator uit = g_userRect.find(hwnd);
+        if (uit != g_userRect.end())
+        {
+            userRc = uit->second;
+            haveUser = true;
+        }
+        Unlock();
+        if (haveUser)
+        {
+            const DWORD now2 = GetTickCount();
+            DWORD last2 = 0;
+            Lock();
+            std::map<HWND, DWORD>::iterator it2 = g_tracked.find(hwnd);
+            if (it2 != g_tracked.end())
+                last2 = it2->second;
+            Unlock();
+            if (last2 != 0 && (now2 - last2) < 200)
+                return;
+
+            const bool entered3 = yzhook::TryEnterHook();
+            EnsureWindowStyles(hwnd);
+            SetWindowPos(hwnd, g_topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         userRc.left, userRc.top, userRc.right - userRc.left, userRc.bottom - userRc.top,
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            if (entered3)
+                yzhook::LeaveHook();
+            MarkTracked(hwnd);
+            return;
+        }
+    }
 
     if (WindowizeSettled(hwnd, t))
     {
@@ -391,6 +504,8 @@ BOOL WINAPI Hook_SetWindowPos(HWND hwnd, HWND after, int x, int y, int cx, int c
     }
     else if (AnyWindowMode() && IsTracked(hwnd) && IsRefullscreenRequest(hwnd, cx, cy, flags))
     {
+        /* v0.6.92：厂商每秒钟二十次重设全屏。用户已经把窗口摆好了，就把这一手"吃掉"，
+           保持用户矩形（ApplyWindowize 内部会处理"还原用户矩形"），不再拽回默认位置。 */
         ReapplyForMode(hwnd);
         result = TRUE;
     }
@@ -415,7 +530,7 @@ BOOL WINAPI Hook_MoveWindow(HWND hwnd, int x, int y, int cx, int cy, BOOL repain
     RECT mon;
     if (AnyWindowMode() && IsTracked(hwnd) && IsRefullscreenRequest(hwnd, cx, cy, 0))
     {
-        ReapplyForMode(hwnd);
+        ReapplyForMode(hwnd);   /* v0.6.92：同上，保持用户矩形 */
         result = TRUE;
     }
     else
@@ -436,6 +551,12 @@ BOOL WINAPI Hook_ShowWindow(HWND hwnd, int cmdShow)
         return g_realShowWindow(hwnd, cmdShow);
 
     BOOL result = FALSE;
+    /* v0.6.92：最小化/还原一律放行；只有"最大化"会被我们改回普通窗口。 */
+    if (cmdShow == SW_MINIMIZE || cmdShow == SW_SHOWMINIMIZED || cmdShow == SW_SHOWMINNOACTIVE ||
+        cmdShow == SW_RESTORE || cmdShow == SW_SHOWNORMAL)
+    {
+        return g_realShowWindow(hwnd, cmdShow);
+    }
     if (AnyWindowMode() && IsTracked(hwnd) &&
         (cmdShow == SW_MAXIMIZE || cmdShow == SW_SHOWMAXIMIZED))
     {
@@ -476,7 +597,9 @@ LONG_PTR SanitizeLong(HWND hwnd, int index, LONG_PTR value)
     {
         LONG_PTR v = value;
         v &= ~(WS_POPUP | WS_MAXIMIZE | WS_DISABLED);
-        v |= WS_OVERLAPPEDWINDOW;
+        /* v0.6.92：WS_OVERLAPPEDWINDOW 本身就含 THICKFRAME/MINIMIZEBOX/MAXIMIZEBOX/SYSMENU，
+           这里再显式兜一次，防止厂商把某一位单独清掉导致"拉不动/最小化不了"。 */
+        v |= WS_OVERLAPPEDWINDOW | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CAPTION;
         return v;
     }
     if (index == GWL_EXSTYLE)

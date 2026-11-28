@@ -3347,6 +3347,143 @@ finally {
     [void](Close-TrainerGracefully $app29Proc 8)
 }
 
+# ---------------------------------------------------------------------------
+# 阶段三十：广播窗口化之后，窗口归用户（拖动 / 缩放 / 最小化不被拉回）v0.6.92
+#   背景：厂商每 3 秒把广播窗口抢回全屏，我们以前每次都把它拽回"默认 60% 居中"，
+#   于是用户拖开、缩小、最小化之后都会被拉回去。v0.6.92 改成：只要窗口带标题栏且
+#   尺寸小于显示器，就记住"用户矩形"，之后厂商再抢全屏时还原用户矩形。
+#   本阶段：替身自带"每 3 秒抢回全屏"（WM_TIMER id=2），正好当厂商；
+#   我们从外部把窗口挪到 200,150 900x560，等两个抢屏周期，看它是否还在原地；
+#   再最小化，等一个周期，看是否仍是最小化。
+#   53. 第一次窗口化成功（有"广播窗口已窗口化"日志）
+#   54. 外部拖动/缩放后，窗口停在用户矩形（没有被拉回默认居中）
+#   55. 日志出现"广播窗口已被你调整"
+#   56. 最小化之后仍保持最小化（没有被厂商的抢全屏顶回来）
+# ---------------------------------------------------------------------------
+Start-Stage '==== 阶段三十：窗口化之后窗口归用户（拖动/缩放/最小化）===='
+
+if (-not ('WinUser30' -as [type])) {
+    $wu = @(
+        'using System;',
+        'using System.Collections.Generic;',
+        'using System.Runtime.InteropServices;',
+        'public class WinUser30 {',
+        '    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }',
+        '    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);',
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);',
+        '    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
+        '    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT rc);',
+        '    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);',
+        '    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);',
+        '    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);',
+        '    public delegate bool EnumProc(IntPtr h, IntPtr lp);',
+        '    public static IntPtr FindBigVisible(uint targetPid) {',
+        '        IntPtr found = IntPtr.Zero;',
+        '        EnumWindows(delegate(IntPtr h, IntPtr lp) {',
+        '            uint pid; GetWindowThreadProcessId(h, out pid);',
+        '            if (pid == targetPid && IsWindowVisible(h)) {',
+        '                RECT rc;',
+        '                if (GetWindowRect(h, out rc) && (rc.Right - rc.Left) > 200 && (rc.Bottom - rc.Top) > 200) {',
+        '                    found = h;',
+        '                    return false;',
+        '                }',
+        '            }',
+        '            return true;',
+        '        }, IntPtr.Zero);',
+        '        return found;',
+        '    }',
+        '}'
+    )
+    Add-Type -TypeDefinition ($wu -join "`r`n")
+}
+
+$phase30Ini = @(
+    '[General]',
+    'AutoExportOnExit=0',
+    'Flags=1',
+    'WindowPercent=60',
+    'LogLevel=3',
+    'AutoInject=1',
+    'InjectMethod=0',
+    'EnableExamGuard=1',
+    'ExternalWindowFix=0',
+    'ProcessNames=Yistart.exe;TEACHCMD.exe;PlayerGUI.exe;ExdPaintHelper.exe;YZSimTarget.exe'
+)
+Set-Content -LiteralPath $iniFile -Value $phase30Ini -Encoding utf8
+
+$d30Dir = Join-Path $env:TEMP 'yzt-winuser'
+$d30Sim = Join-Path $d30Dir 'YZSimTarget.exe'
+New-Item -ItemType Directory -Force -Path $d30Dir | Out-Null
+Copy-Item -LiteralPath $sim -Destination $d30Sim -Force
+
+$sim30Proc = $null
+$app30Proc = $null
+
+try {
+    $sim30Proc = Start-Process -FilePath $d30Sim -PassThru
+    Start-Sleep -Milliseconds 1500
+    $mark30 = Get-LogLength $appLog
+    $app30Proc = Start-Trainer
+
+    $deadline30 = (Get-Date).AddSeconds(20)
+    $winized = $false
+    while ((Get-Date) -lt $deadline30) {
+        $seg30now = Read-LogTail $appLog $mark30
+        if ($seg30now -match '广播窗口已窗口化') { $winized = $true; break }
+        Start-Sleep -Milliseconds 500
+    }
+
+    $hwnd30 = [WinUser30]::FindBigVisible([uint32]$sim30Proc.Id)
+    Write-Host ("窗口化=" + $winized + " 找到窗口=" + ($hwnd30 -ne [IntPtr]::Zero))
+
+    $moved = $false
+    $minimized = $false
+    if ($hwnd30 -ne [IntPtr]::Zero) {
+        [void][WinUser30]::MoveWindow($hwnd30, 200, 150, 900, 560, $true)
+        Start-Sleep -Seconds 7      # 覆盖两个"厂商抢回全屏"周期（3 秒一次）
+        $rc = New-Object WinUser30+RECT
+        if ([WinUser30]::GetWindowRect($hwnd30, [ref]$rc)) {
+            $w = $rc.Right - $rc.Left
+            $h = $rc.Bottom - $rc.Top
+            Write-Host ("拖动后：{0},{1} {2}x{3}" -f $rc.Left, $rc.Top, $w, $h)
+            $moved = ([Math]::Abs($rc.Left - 200) -le 8) -and ([Math]::Abs($rc.Top - 150) -le 8) -and
+                     ([Math]::Abs($w - 900) -le 8) -and ([Math]::Abs($h - 560) -le 8)
+        }
+        [void][WinUser30]::ShowWindow($hwnd30, 6)   # SW_MINIMIZE
+        Start-Sleep -Seconds 5      # 再等一个抢屏周期
+        $minimized = [WinUser30]::IsIconic($hwnd30)
+    }
+
+    $seg30 = Read-LogTail $appLog $mark30
+    $logUser = $seg30 -match '广播窗口已被你调整'
+
+    if ($winized) {
+        $result.Add('PASS  窗口化仍然生效（阶段三十：有"广播窗口已窗口化"日志）')
+    } else {
+        $result.Add('FAIL  阶段三十没看到窗口化（窗口化本身坏了，后面几条不用看）')
+    }
+    if ($moved) {
+        $result.Add('PASS  拖动/缩放之后窗口停在用户矩形（厂商每 3 秒抢全屏也没把它拉回默认居中）')
+    } else {
+        $result.Add('FAIL  用户拖动/缩放后窗口被拉回去了（用户接管的判据没生效）')
+    }
+    if ($logUser) {
+        $result.Add('PASS  日志有"广播窗口已被你调整"（用户接管被识别并记下）')
+    } else {
+        $result.Add('FAIL  没有"广播窗口已被你调整"日志（用户接管没被识别）')
+    }
+    if ($minimized) {
+        $result.Add('PASS  最小化之后仍保持最小化（厂商抢全屏没把它顶回来）')
+    } else {
+        $result.Add('FAIL  最小化之后又被顶回来了')
+    }
+}
+finally {
+    if ($sim30Proc -and -not $sim30Proc.HasExited) { Stop-Process -Id $sim30Proc.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    [void](Close-TrainerGracefully $app30Proc 8)
+}
+
 $script:sw.Stop()
 Write-Host ("==== 测试结果（总用时 " + [Math]::Round($script:sw.Elapsed.TotalSeconds, 1) + " 秒）====")
 $result | ForEach-Object { Write-Host $_ }
