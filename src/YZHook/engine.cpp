@@ -1,4 +1,4 @@
-#include "engine.h"
+﻿#include "engine.h"
 
 #include "exam.h"
 #include "hookmgr.h"
@@ -523,6 +523,55 @@ void SweepTick()
             s_lastBlt   = blt;
             s_lastRedir = redir;
             s_lastFrame = frame;
+        }
+    }
+
+    /* v0.6.93：进程内关键模块自查。
+       现场数据暴露的问题：探针在外部读远志主进程的模块表要 OpenProcess+VM_READ，而 ProcessProtect
+       把这几位削成了 0 ⇒ CollectModules 失败，报告的"运行时关键模块汇总"却把空表写成"ExdMirr：未见"。
+       "读不到"和"没加载"被混成了一句话。我们自己就注入在这个进程里，枚举自己的模块不受保护驱动影响；
+       模块可能是启动之后才按需加载的，所以每 2 秒扫一次，**只在结果变化时**打日志。 */
+    {
+        static ULONGLONG s_lastSelfCheck = 0;
+        static unsigned  s_lastMask = 0xFFFFFFFFu;
+        const ULONGLONG nowSelf = GetTickCount64();
+        if (s_lastSelfCheck == 0 || nowSelf - s_lastSelfCheck >= 2000)
+        {
+            s_lastSelfCheck = nowSelf;
+            static const wchar_t* const kKeys[6] = { L"ExdMirr", L"ExdDtDup", L"ExdElite", L"ExdPaint", L"ExdHooks", L"videfake" };
+            bool hit[6] = { false, false, false, false, false, false };
+            bool readOk = false;
+            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+            if (snap != INVALID_HANDLE_VALUE)
+            {
+                MODULEENTRY32W me;
+                ZeroMemory(&me, sizeof(me));
+                me.dwSize = sizeof(me);
+                if (Module32FirstW(snap, &me))
+                {
+                    readOk = true;
+                    do
+                    {
+                        for (int k = 0; k < 6; k++)
+                            if (yz::ContainsNoCase(me.szModule, kKeys[k]))
+                                hit[k] = true;
+                    } while (Module32NextW(snap, &me));
+                }
+                CloseHandle(snap);
+            }
+            if (readOk)
+            {
+                unsigned mask = 0;
+                for (int k = 0; k < 6; k++)
+                    if (hit[k]) mask |= (1u << k);
+                if (mask != s_lastMask)
+                {
+                    s_lastMask = mask;
+                    YZLOGI(L"本进程关键模块(自查): ExdMirr=%d ExdDtDup=%d ExdElite=%d ExdPaint=%d ExdHooks=%d videfake=%d",
+                           hit[0] ? 1 : 0, hit[1] ? 1 : 0, hit[2] ? 1 : 0,
+                           hit[3] ? 1 : 0, hit[4] ? 1 : 0, hit[5] ? 1 : 0);
+                }
+            }
         }
     }
 

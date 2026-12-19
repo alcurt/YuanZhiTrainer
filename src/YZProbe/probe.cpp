@@ -1,4 +1,4 @@
-#include "probe.h"
+﻿#include "probe.h"
 
 #include "../common/yz_capture.h"
 #include "../common/yz_util.h"
@@ -711,6 +711,7 @@ void CollectProcesses(ProbeData& data, bool includeAllModules)
                 continue;
             }
 
+            p.modulesAttempted = true;   /* v0.6.93：这一支才是"真的尝试了全量枚举" */
             p.modulesReadable = CollectModules(p.pid, p.modules) && !p.modules.empty();
             for (size_t i = 0; i < p.modules.size(); i++)
             {

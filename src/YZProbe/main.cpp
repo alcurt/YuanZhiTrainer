@@ -378,29 +378,90 @@ std::wstring ProbeToMarkdown(const ProbeData& data)
             { L"ExdHooks",  L"ExdHooks.dll（远志自己的钩子）" },
             { L"videfake",  L"videfake（虚拟显示设备用户态）" }
         };
+        /* v0.6.93：这份汇总以前只看 p.modules——可远志主进程被 ProcessProtect 削权，外部模块枚举
+           失败，p.modules 是空的，于是"读不到"被写成了"未见"（现场报告里 Yistart 明明标着
+           "模块枚举失败，以下内存结论不可用"，汇总却照样说 ExdMirr：未见）。
+           现在分三档并如实写出：
+             · 全量枚举成功（modulesReadable）——六件都能回答；
+             · 只做过采集组件轻量扫描（非远志进程，按设计只看 ExdDtDup/ExdElite/ExdPaint）——
+               对三件能回答，对 ExdMirr/ExdHooks/videfake 是未知；
+             · 尝试了全量枚举但失败（modulesAttempted && !modulesReadable，受保护/已退出）——
+               六件都是未知，逐个列 PID。
+           另有轻量扫描命中（hasCaptureModule / captureModuleName）的模块也算"出现"。 */
+        int fullOk = 0, lightOnly = 0, failedCount = 0;
+        std::wstring failedList;
+        for (size_t i = 0; i < data.processes.size(); i++)
+        {
+            const ProbeProcess& p = data.processes[i];
+            if (p.modulesReadable)
+            {
+                ++fullOk;
+                continue;
+            }
+            if (p.modulesAttempted && !p.hasCaptureModule)
+            {
+                ++failedCount;
+                if (!failedList.empty())
+                    failedList += L"、";
+                failedList += yz::Format(L"PID %u(%s)", p.pid, p.name.c_str());
+            }
+            else
+            {
+                ++lightOnly;
+            }
+        }
         for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++)
         {
             std::wstring who;
             for (size_t i = 0; i < data.processes.size(); i++)
             {
                 const ProbeProcess& p = data.processes[i];
+                bool found = false;
                 for (size_t j = 0; j < p.modules.size(); j++)
                 {
                     if (yz::ContainsNoCase(p.modules[j].name, keys[k].key))
                     {
-                        if (!who.empty())
-                            who += L"、";
-                        who += yz::Format(L"PID %u(%s)", p.pid, p.name.c_str());
+                        found = true;
                         break;
                     }
                 }
+                if (!found && p.hasCaptureModule && yz::ContainsNoCase(p.captureModuleName, keys[k].key))
+                    found = true;
+                if (found)
+                {
+                    if (!who.empty())
+                        who += L"、";
+                    who += yz::Format(L"PID %u(%s)", p.pid, p.name.c_str());
+                }
             }
-            m += L"- " + std::wstring(keys[k].label) + L"：" +
-                 (who.empty() ? std::wstring(L"**未见**") : who) + L"\n";
+            /* 轻量扫描只覆盖三件采集组件（与 yz::IsCaptureStackModule 一致：ExdDtDup/ExdElite/ExdPaint） */
+            const bool lightCovers = (k >= 1 && k <= 3);
+            const int unknown = failedCount + (lightCovers ? 0 : lightOnly);
+            std::wstring verdict;
+            if (who.empty())
+            {
+                verdict = L"**未见**";
+                if (unknown > 0)
+                    verdict += yz::Format(L"（可读范围内没有；另有 %d 个进程未能确认，见下）", unknown);
+            }
+            else
+            {
+                verdict = who;
+            }
+            m += L"- " + std::wstring(keys[k].label) + L"：" + verdict + L"\n";
         }
+        m += yz::Format(L"\n> **统计口径（v0.6.93）**：全量枚举成功 %d 个进程；仅做过采集组件轻量扫描"
+                        L"（只看 ExdDtDup / ExdElite / ExdPaint 三件）%d 个；**枚举失败（读不到，目标受保护或已退出）%d 个**",
+                        fullOk, lightOnly, failedCount);
+        if (failedCount > 0)
+            m += L"：" + failedList;
+        m += L"。\n> 对 ExdMirr / ExdHooks / videfake 来说，后两类进程都是**未知**，不是未见；"
+             L"对三件采集组件来说，只有\"枚举失败\"那批是未知。\n"
+             L"> 注入后的进程内模块自查看日志里的 `本进程关键模块(自查)`（每 2 秒一次，只在变化时打）。\n";
         m += L"\n判读：**ExdMirr 出现** ⇒ 镜像驱动已挂上，教师端\"点开查看\"可能是显示栈直出，"
              L"应用层钩子拦不住（此时冻结只能覆盖那些走 GDI/DXGI 的路径）；\n"
-             L"**只有 ExdDtDup/ExdElite** ⇒ 走的是普通桌面复制，冻结应当生效。\n\n";
+             L"**只有 ExdDtDup/ExdElite** ⇒ 走的是普通桌面复制，冻结应当生效。\n"
+             L"**未见后面带\"未能确认\"的** ⇒ 不能当没加载，先看统计口径里那几个进程是谁。\n\n";
     }
 
     m += L"### 远志模块导出表（可用于确认可直接调用的入口）\n\n";

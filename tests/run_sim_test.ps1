@@ -3484,6 +3484,90 @@ finally {
     [void](Close-TrainerGracefully $app30Proc 8)
 }
 
+# ---------------------------------------------------------------------------
+# 阶段三十一：进程内关键模块自查（v0.6.93）
+#   背景：探针在外部读远志主进程的模块表被 ProcessProtect 挡住（VM_READ 等被削成 0），
+#   CollectModules 失败，但 0.6.90 的"运行时关键模块汇总"把空表写成"ExdMirr：未见"。
+#   0.6.93 两处修：探针汇总会列"模块读不到的进程"；注入进进程的引擎每 2 秒枚举一次自己的模块，
+#   只在结果变化时打一行 `本进程关键模块(自查): ExdMirr=… ExdDtDup=…`。
+#   本阶段：替身启动 → 注入 → 先看到 ExdDtDup=0 的初始自查行；4 秒后替身加载改名成
+#   ExdDtDup.dll 的替身模块 → 必须出现一行 ExdDtDup=1（变化被抓住）。
+#   57. 日志出现"本进程关键模块(自查)"初始行，且 ExdMirr=0 ExdDtDup=0
+#   58. 替身加载假 ExdDtDup.dll 之后，出现 ExdDtDup=1 的自查行
+# ---------------------------------------------------------------------------
+Start-Stage '==== 阶段三十一：进程内关键模块自查（v0.6.93）===='
+
+$phase31Ini = @(
+    '[General]',
+    'AutoExportOnExit=0',
+    'Flags=5',
+    'WindowPercent=60',
+    'LogLevel=3',
+    'AutoInject=1',
+    'InjectMethod=0',
+    'EnableExamGuard=1',
+    'ExternalWindowFix=0',
+    'TraceDesktopDuplication=1',
+    'DeliverFrozenFrame=0',
+    'ProcessNames=Yistart.exe;TEACHCMD.exe;PlayerGUI.exe;ExdPaintHelper.exe;YZSimTarget.exe'
+)
+Set-Content -LiteralPath $iniFile -Value $phase31Ini -Encoding utf8
+
+$d31Dir = Join-Path $env:TEMP 'yzt-selfcheck'
+$d31Sim = Join-Path $d31Dir 'YZSimTarget.exe'
+$d31Dll = Join-Path $d31Dir 'ExdDtDup.dll'
+New-Item -ItemType Directory -Force -Path $d31Dir | Out-Null
+Copy-Item -LiteralPath $sim -Destination $d31Sim -Force
+Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'SysWOW64\version.dll') -Destination $d31Dll -Force
+
+$sim31Proc = $null
+$app31Proc = $null
+
+try {
+    $sim31Proc = Start-Process -FilePath $d31Sim `
+        -ArgumentList ("--dup 40 --dup-delay 10 --load `"" + $d31Dll + "`"") -PassThru
+    Start-Sleep -Seconds 2
+    $mark31 = Get-LogLength $appLog
+    $app31Proc = Start-Trainer
+
+    $deadline31 = (Get-Date).AddSeconds(40)
+    $seg31 = ''
+    while ((Get-Date) -lt $deadline31) {
+        $seg31 = Read-LogTail $appLog $mark31
+        if ($seg31 -match '本进程关键模块\(自查\):[^\r\n]*ExdDtDup=1') { break }
+        Start-Sleep -Milliseconds 500
+    }
+
+    $selfLines = @($seg31 -split "`r?`n" | Where-Object { $_ -match '本进程关键模块\(自查\)' })
+    $seen = @{}
+    foreach ($l in $selfLines) {
+        $m = [regex]::Match($l, '本进程关键模块\(自查\):.*?ExdMirr=(\d+) ExdDtDup=(\d+) ExdElite=(\d+) ExdPaint=(\d+) ExdHooks=(\d+) videfake=(\d+)')
+        if ($m.Success) {
+            $key = 'Mirr=' + $m.Groups[1].Value + ' DtDup=' + $m.Groups[2].Value
+            if (-not $seen.ContainsKey($key)) { $seen[$key] = $true }
+        }
+    }
+    $hasInit = $seen.ContainsKey('Mirr=0 DtDup=0')
+    $hasDup  = $seen.ContainsKey('Mirr=1 DtDup=1') -or ($seg31 -match '本进程关键模块\(自查\):[^\r\n]*ExdDtDup=1')
+
+    Write-Host ("自查行 " + $selfLines.Count + " 条；初始(Mirr=0,DtDup=0)=" + $hasInit + "；加载后(DtDup=1)=" + $hasDup)
+    if ($hasInit) {
+        $result.Add('PASS  引擎自查首次输出：ExdMirr=0 ExdDtDup=0（注入后立刻自查，不依赖外部读模块）')
+    } else {
+        $result.Add('FAIL  没看到引擎自查初始行（ExdMirr=0 ExdDtDup=0）')
+    }
+    if ($hasDup) {
+        $result.Add('PASS  替身加载假 ExdDtDup.dll 后，自查行变为 ExdDtDup=1（模块晚加载也能抓住）')
+    } else {
+        $result.Add('FAIL  假 ExdDtDup.dll 加载后自查仍报 0（变化没被抓住）')
+    }
+}
+finally {
+    if ($sim31Proc -and -not $sim31Proc.HasExited) { Stop-Process -Id $sim31Proc.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    [void](Close-TrainerGracefully $app31Proc 8)
+}
+
 $script:sw.Stop()
 Write-Host ("==== 测试结果（总用时 " + [Math]::Round($script:sw.Elapsed.TotalSeconds, 1) + " 秒）====")
 $result | ForEach-Object { Write-Host $_ }

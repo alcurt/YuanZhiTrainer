@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 //
 // YZProbe 数据采集：进程/模块/窗口/服务/网络/自身令牌。
 //
@@ -33,6 +33,10 @@ struct ProbeProcess
     /* 模块枚举是否成功。false 表示模块读不到（受保护/已退出），
        此时报告里的"内存未见 ExdDtDup"是"读不到"，不能当"没加载"用。 */
     bool                     modulesReadable;
+    /* v0.6.93：是否**真的尝试过**全量枚举。false 且 modulesReadable=false 表示"没逐一枚举"
+       （非远志进程按设计只做采集组件轻量扫描），与"尝试了但读不到"是两回事；
+       汇总节必须把这两类分开报，否则会把一百多个正常进程都报成"读不到"。 */
+    bool                     modulesAttempted;
     /* 全进程扫描的产物：该进程加载了采集组件（ExdDtDup/ExdElite/ExdPaint） */
     bool                     hasCaptureModule;
     std::wstring             captureModuleName;
