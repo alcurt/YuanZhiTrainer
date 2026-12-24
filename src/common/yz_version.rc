@@ -50,7 +50,7 @@ BEGIN
             VALUE "FileDescription",  YZ_TOOL_DESC
             VALUE "FileVersion",      YZ_VERSION_STR_NARROW ".0"
             VALUE "InternalName",     YZ_TOOL_INTERNAL
-            VALUE "LegalCopyright",   "MIT License"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 alcurt - MITNC-1.1"
             VALUE "OriginalFilename", YZ_TOOL_FILE
             VALUE "ProductName",      "YZTrainer"
             VALUE "ProductVersion",   YZ_VERSION_STR_NARROW

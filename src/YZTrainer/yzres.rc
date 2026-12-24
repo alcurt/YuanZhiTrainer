@@ -41,7 +41,7 @@ BEGIN
             VALUE "FileDescription",  "YZTrainer - Yuanzhi classroom client unlock tool"
             VALUE "FileVersion",      YZ_VERSION_STR_NARROW ".0"
             VALUE "InternalName",     "YZTrainer"
-            VALUE "LegalCopyright",   "MIT License"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 alcurt - MITNC-1.1"
             VALUE "OriginalFilename", "YZTrainer.exe"
             VALUE "ProductName",      "YZTrainer"
             VALUE "ProductVersion",   YZ_VERSION_STR_NARROW

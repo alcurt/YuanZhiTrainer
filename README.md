@@ -1,5 +1,7 @@
 ﻿# YZTrainer
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 > **v0.6.93** · 一款**远志多媒体教学管理软件 V9.0 网管版学生端**的解控软件 · 仅供**教育研究**与**技术学习**，禁止任何非法用途 · 与厂商无关联，使用者自行承担全部后果。
 
 > **部署硬要求（2026-09-29 机房实测）**：学生端以 SYSTEM 运行，而本程序默认是管理员（高完整性）。
@@ -262,5 +264,5 @@ This disclaimer is subject to change with new versions. It does not exempt users
 
 ## 许可与第三方
 
-本项目以 MIT 许可证发布，全文见 `LICENSE`。
+本项目以 [MITNC-1.1（MIT + No Capture License）](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) 源代码可用（Source-Available）许可证发布，全文见 `LICENSE`（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`）。本变更仅适用于变更后的提交与版本，此前以 MIT 发布的版本仍按原 MIT 许可证生效。
 第三方组件：MinHook（BSD-2-Clause，见 `third_party/minhook/LICENSE.txt`）；实现思路参考 JiYuTrainer（MIT），未复制其代码。
